@@ -9,12 +9,13 @@ import { FullScreenScrollFX } from "@/components/ui/full-screen-scroll-fx"
 import LiquidEther from "@/components/LiquidEther"
 import { motion } from "framer-motion"
 
-
+const TECH_STACK_COLORS = ['#562ecf', '#FF9FFC', '#B19EEF'];
+const SDG_COLORS = ['#3b82f6', '#22c55e', '#a855f7'];
+const CONCLUSION_COLORS = ['#22c55e', '#3b82f6', '#a855f7'];
 
 export default function Home() {
   return (
     <main className="bg-neutral-950">
-      {/* First Slide - Hero with Spline */}
       {/* First Slide - Hero with Spline */}
 <section className="w-full min-h-[100svh]">
   <Card className="w-full min-h-[100svh] bg-black/[0.96] relative overflow-hidden border-0 rounded-none">
@@ -23,53 +24,29 @@ export default function Home() {
       fill="white"
     />
 
-    {/* Desktop: split layout | Mobile: overlay layout */}
-    <div className="relative min-h-[100svh]">
-      {/* Robot as background ONLY on mobile */}
-      <div className="absolute inset-0 md:hidden">
-        <SplineScene
-          scene="https://prod.spline.design/kZDDjO5HuC9GJUM2/scene.splinecode"
-          className="w-full h-full"
-        />
-        {/* readability overlay */}
-        <div className="absolute inset-0 pointer-events-none bg-gradient-to-b from-black/70 via-black/40 to-black/85" />
-      </div>
-
-      {/* Mobile text overlay */}
-      <div className="relative z-10 md:hidden flex min-h-[100svh] flex-col justify-center px-6 py-16 pointer-events-none">
-        <h1 className="text-[clamp(52px,14vw,92px)] font-bold tracking-tight bg-clip-text text-transparent bg-gradient-to-b from-neutral-50 to-neutral-400">
+    {/* Single SplineScene instance: absolute background on mobile | right split column on desktop */}
+    <div className="relative min-h-[100svh] md:flex md:h-[100svh]">
+      {/* Text content: overlay on mobile | left column on desktop */}
+      <div className="relative z-10 flex min-h-[100svh] flex-col justify-center px-6 py-16 pointer-events-none md:pointer-events-auto md:min-h-0 md:flex-1 md:p-8">
+        <h1 className="text-[clamp(52px,14vw,92px)] md:text-9xl font-bold tracking-tight md:tracking-normal bg-clip-text text-transparent bg-gradient-to-b from-neutral-50 to-neutral-400">
           RIVOX
         </h1>
-        <p className="mt-4 text-base sm:text-lg text-neutral-200 max-w-lg">
+        <p className="mt-4 text-base sm:text-lg md:text-xl text-neutral-200 md:text-neutral-300 max-w-lg">
           AI-Powered Crowd Behavior Analysis System
         </p>
-        <p className="mt-2 text-sm sm:text-base text-neutral-300 max-w-lg">
+        <p className="mt-2 text-sm sm:text-base text-neutral-300 md:text-neutral-400 max-w-lg md:max-w-none">
           Fight Detection &bull; Fire Detection &bull; Weapons Detection
         </p>
       </div>
 
-      {/* Desktop split layout */}
-      <div className="hidden md:flex h-[100svh]">
-        {/* Left content */}
-        <div className="flex-1 p-8 relative z-10 flex flex-col justify-center">
-          <h1 className="text-9xl font-bold bg-clip-text text-transparent bg-gradient-to-b from-neutral-50 to-neutral-400">
-            RIVOX
-          </h1>
-          <p className="mt-4 text-xl text-neutral-300 max-w-lg">
-            AI-Powered Crowd Behavior Analysis System
-          </p>
-          <p className="mt-2 text-base text-neutral-400">
-            Fight Detection &bull; Fire Detection &bull; Weapons Detection
-          </p>
-        </div>
-
-        {/* Right content */}
-        <div className="flex-1 relative">
-          <SplineScene
-            scene="https://prod.spline.design/kZDDjO5HuC9GJUM2/scene.splinecode"
-            className="w-full h-full"
-          />
-        </div>
+      {/* Spline scene (single WebGL context across breakpoints) */}
+      <div className="absolute inset-0 md:relative md:inset-auto md:flex-1">
+        <SplineScene
+          scene="https://prod.spline.design/kZDDjO5HuC9GJUM2/scene.splinecode"
+          className="w-full h-full"
+        />
+        {/* readability overlay on mobile only */}
+        <div className="absolute inset-0 pointer-events-none bg-gradient-to-b from-black/70 via-black/40 to-black/85 md:hidden" />
       </div>
     </div>
   </Card>
@@ -192,7 +169,7 @@ export default function Home() {
   {/* Background FX */}
   <div className="absolute inset-0">
     <LiquidEther
-      colors={['#562ecf', '#FF9FFC', '#B19EEF']}
+      colors={TECH_STACK_COLORS}
       mouseForce={20}
       cursorSize={75}
       isViscous
@@ -253,7 +230,7 @@ export default function Home() {
   {/* Background FX */}
   <div className="absolute inset-0">
     <LiquidEther
-      colors={["#3b82f6", "#22c55e", "#a855f7"]}
+      colors={SDG_COLORS}
       mouseForce={20}
       cursorSize={75}
       isViscous
@@ -359,7 +336,7 @@ export default function Home() {
             metric: "Usability score",
             method: "User feedback on UI",
           },
-        ].map((row, idx) => (
+        ].map((row) => (
           <motion.div
             key={row.sdg}
             variants={{
@@ -432,7 +409,7 @@ export default function Home() {
   {/* Background FX */}
   <div className="absolute inset-0">
     <LiquidEther
-      colors={["#22c55e", "#3b82f6", "#a855f7"]}
+      colors={CONCLUSION_COLORS}
       mouseForce={20}
       cursorSize={75}
       isViscous

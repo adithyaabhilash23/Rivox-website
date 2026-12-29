@@ -1,4 +1,6 @@
-import React, { useEffect, useRef } from 'react';
+'use client';
+
+import React, { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import './LiquidEther.css';
 
@@ -83,6 +85,11 @@ export default function LiquidEther({
   const intersectionObserverRef = useRef<IntersectionObserver | null>(null);
   const isVisibleRef = useRef<boolean>(true);
   const resizeRafRef = useRef<number | null>(null);
+  const colorsKey = Array.isArray(colors) ? colors.join('\0') : '';
+  const stableColors = useMemo(
+    () => (colorsKey ? colorsKey.split('\0') : defaultColors),
+    [colorsKey]
+  );
 
   useEffect(() => {
     if (!mountRef.current) return;
@@ -113,7 +120,7 @@ export default function LiquidEther({
       return tex;
     }
 
-    const paletteTex = makePaletteTexture(colors);
+    const paletteTex = makePaletteTexture(stableColors);
     // Hard-code transparent background vector (alpha 0)
     const bgVec4 = new THREE.Vector4(0, 0, 0, 0);
 
@@ -554,41 +561,110 @@ export default function LiquidEther({
 }
 `;
 
-    type Uniforms = Record<string, { value: any }>;
+    type UniformValue = { value: unknown };
+    type Uniforms = Record<string, UniformValue>;
+    type ShaderMaterialProps = THREE.ShaderMaterialParameters & { uniforms?: Uniforms };
+    type ShaderPassProps = {
+      material?: ShaderMaterialProps;
+      output?: THREE.WebGLRenderTarget | null;
+      output0?: THREE.WebGLRenderTarget | null;
+      output1?: THREE.WebGLRenderTarget | null;
+    };
+    type AdvectionSimProps = {
+      cellScale: THREE.Vector2;
+      fboSize: THREE.Vector2;
+      dt: number;
+      src: THREE.WebGLRenderTarget | null;
+      dst: THREE.WebGLRenderTarget | null;
+    };
+    type ExternalForceSimProps = {
+      cellScale: THREE.Vector2;
+      cursor_size: number;
+      dst: THREE.WebGLRenderTarget | null;
+    };
+    type ViscousSimProps = {
+      cellScale: THREE.Vector2;
+      boundarySpace: THREE.Vector2;
+      viscous: number;
+      src: THREE.WebGLRenderTarget | null;
+      dst: THREE.WebGLRenderTarget | null;
+      dst_: THREE.WebGLRenderTarget | null;
+      dt: number;
+    };
+    type DivergenceSimProps = {
+      cellScale: THREE.Vector2;
+      boundarySpace: THREE.Vector2;
+      src: THREE.WebGLRenderTarget | null;
+      dst: THREE.WebGLRenderTarget | null;
+      dt: number;
+    };
+    type PoissonSimProps = {
+      cellScale: THREE.Vector2;
+      boundarySpace: THREE.Vector2;
+      src: THREE.WebGLRenderTarget | null;
+      dst: THREE.WebGLRenderTarget | null;
+      dst_: THREE.WebGLRenderTarget | null;
+    };
+    type PressureSimProps = {
+      cellScale: THREE.Vector2;
+      boundarySpace: THREE.Vector2;
+      src_p: THREE.WebGLRenderTarget | null;
+      src_v: THREE.WebGLRenderTarget | null;
+      dst: THREE.WebGLRenderTarget | null;
+      dt: number;
+    };
+    type WebGLManagerProps = {
+      $wrapper: HTMLDivElement;
+      autoDemo: boolean;
+      autoSpeed: number;
+      autoIntensity: number;
+      takeoverDuration: number;
+      autoResumeDelay: number;
+      autoRampDuration: number;
+    };
 
     class ShaderPass {
-      props: any;
+      props: ShaderPassProps;
       uniforms?: Uniforms;
       scene: THREE.Scene | null = null;
       camera: THREE.Camera | null = null;
       material: THREE.RawShaderMaterial | null = null;
       geometry: THREE.BufferGeometry | null = null;
       plane: THREE.Mesh | null = null;
-      constructor(props: any) {
+      constructor(props?: ShaderPassProps) {
         this.props = props || {};
         this.uniforms = this.props.material?.uniforms;
       }
-      init(..._args: any[]) {
+      init() {
         this.scene = new THREE.Scene();
         this.camera = new THREE.Camera();
-        if (this.uniforms) {
+        if (this.uniforms && this.props.material) {
           this.material = new THREE.RawShaderMaterial(this.props.material);
           this.geometry = new THREE.PlaneGeometry(2, 2);
           this.plane = new THREE.Mesh(this.geometry, this.material);
           this.scene.add(this.plane);
         }
       }
-      update(..._args: any[]) {
+      renderPass() {
         if (!Common.renderer || !this.scene || !this.camera) return;
         Common.renderer.setRenderTarget(this.props.output || null);
         Common.renderer.render(this.scene, this.camera);
         Common.renderer.setRenderTarget(null);
       }
+      dispose() {
+        this.geometry?.dispose();
+        this.material?.dispose();
+        this.geometry = null;
+        this.material = null;
+        this.plane = null;
+        this.scene = null;
+        this.camera = null;
+      }
     }
 
     class Advection extends ShaderPass {
       line!: THREE.LineSegments;
-      constructor(simProps: any) {
+      constructor(simProps: AdvectionSimProps) {
         super({
           material: {
             vertexShader: face_vert,
@@ -597,14 +673,14 @@ export default function LiquidEther({
               boundarySpace: { value: simProps.cellScale },
               px: { value: simProps.cellScale },
               fboSize: { value: simProps.fboSize },
-              velocity: { value: simProps.src.texture },
+              velocity: { value: simProps.src?.texture },
               dt: { value: simProps.dt },
               isBFECC: { value: true }
             }
           },
           output: simProps.dst
         });
-        this.uniforms = this.props.material.uniforms;
+        this.uniforms = this.props.material?.uniforms;
         this.init();
       }
       init() {
@@ -625,23 +701,32 @@ export default function LiquidEther({
         this.line = new THREE.LineSegments(boundaryG, boundaryM);
         this.scene!.add(this.line);
       }
-      update(...args: any[]) {
-        const { dt, isBounce, BFECC } = (args[0] || {}) as { dt?: number; isBounce?: boolean; BFECC?: boolean };
+      update(params?: { dt?: number; isBounce?: boolean; BFECC?: boolean }) {
+        const { dt, isBounce, BFECC } = params || {};
         if (!this.uniforms) return;
         if (typeof dt === 'number') this.uniforms.dt.value = dt;
         if (typeof isBounce === 'boolean') this.line.visible = isBounce;
         if (typeof BFECC === 'boolean') this.uniforms.isBFECC.value = BFECC;
-        super.update();
+        super.renderPass();
+      }
+      dispose() {
+        if (this.line) {
+          this.line.geometry.dispose();
+          const mat = this.line.material;
+          if (Array.isArray(mat)) mat.forEach(m => m.dispose());
+          else mat.dispose();
+        }
+        super.dispose();
       }
     }
 
     class ExternalForce extends ShaderPass {
       mouse!: THREE.Mesh;
-      constructor(simProps: any) {
+      constructor(simProps: ExternalForceSimProps) {
         super({ output: simProps.dst });
-        this.init(simProps);
+        this.initForce(simProps);
       }
-      init(simProps: any) {
+      initForce(simProps: ExternalForceSimProps) {
         super.init();
         const mouseG = new THREE.PlaneGeometry(1, 1);
         const mouseM = new THREE.RawShaderMaterial({
@@ -659,12 +744,12 @@ export default function LiquidEther({
         this.mouse = new THREE.Mesh(mouseG, mouseM);
         this.scene!.add(this.mouse);
       }
-      update(...args: any[]) {
-        const props = args[0] || {};
-        const forceX = (Mouse.diff.x / 2) * (props.mouse_force || 0);
-        const forceY = (Mouse.diff.y / 2) * (props.mouse_force || 0);
-        const cellScale = props.cellScale || { x: 1, y: 1 };
-        const cursorSize = props.cursor_size || 0;
+      update(props?: { mouse_force?: number; cellScale?: THREE.Vector2; cursor_size?: number }) {
+        const opts = props || {};
+        const forceX = (Mouse.diff.x / 2) * (opts.mouse_force || 0);
+        const forceY = (Mouse.diff.y / 2) * (opts.mouse_force || 0);
+        const cellScale = opts.cellScale || { x: 1, y: 1 };
+        const cursorSize = opts.cursor_size || 0;
         const cursorSizeX = cursorSize * cellScale.x;
         const cursorSizeY = cursorSize * cellScale.y;
         const centerX = Math.min(
@@ -679,20 +764,29 @@ export default function LiquidEther({
         uniforms.force.value.set(forceX, forceY);
         uniforms.center.value.set(centerX, centerY);
         uniforms.scale.value.set(cursorSize, cursorSize);
-        super.update();
+        super.renderPass();
+      }
+      dispose() {
+        if (this.mouse) {
+          this.mouse.geometry.dispose();
+          const mat = this.mouse.material;
+          if (Array.isArray(mat)) mat.forEach(m => m.dispose());
+          else mat.dispose();
+        }
+        super.dispose();
       }
     }
 
     class Viscous extends ShaderPass {
-      constructor(simProps: any) {
+      constructor(simProps: ViscousSimProps) {
         super({
           material: {
             vertexShader: face_vert,
             fragmentShader: viscous_frag,
             uniforms: {
               boundarySpace: { value: simProps.boundarySpace },
-              velocity: { value: simProps.src.texture },
-              velocity_new: { value: simProps.dst_.texture },
+              velocity: { value: simProps.src?.texture },
+              velocity_new: { value: simProps.dst_?.texture },
               v: { value: simProps.viscous },
               px: { value: simProps.cellScale },
               dt: { value: simProps.dt }
@@ -704,10 +798,11 @@ export default function LiquidEther({
         });
         this.init();
       }
-      update(...args: any[]) {
-        const { viscous, iterations, dt } = (args[0] || {}) as { viscous?: number; iterations?: number; dt?: number };
-        if (!this.uniforms) return;
-        let fbo_in: any, fbo_out: any;
+      update(params?: { viscous?: number; iterations?: number; dt?: number }): THREE.WebGLRenderTarget | null | undefined {
+        const { viscous, iterations, dt } = params || {};
+        if (!this.uniforms) return undefined;
+        let fbo_in: THREE.WebGLRenderTarget | null | undefined;
+        let fbo_out: THREE.WebGLRenderTarget | null | undefined;
         if (typeof viscous === 'number') this.uniforms.v.value = viscous;
         const iter = iterations ?? 0;
         for (let i = 0; i < iter; i++) {
@@ -718,24 +813,24 @@ export default function LiquidEther({
             fbo_in = this.props.output1;
             fbo_out = this.props.output0;
           }
-          this.uniforms.velocity_new.value = fbo_in.texture;
+          this.uniforms.velocity_new.value = fbo_in?.texture;
           this.props.output = fbo_out;
           if (typeof dt === 'number') this.uniforms.dt.value = dt;
-          super.update();
+          super.renderPass();
         }
         return fbo_out;
       }
     }
 
     class Divergence extends ShaderPass {
-      constructor(simProps: any) {
+      constructor(simProps: DivergenceSimProps) {
         super({
           material: {
             vertexShader: face_vert,
             fragmentShader: divergence_frag,
             uniforms: {
               boundarySpace: { value: simProps.boundarySpace },
-              velocity: { value: simProps.src.texture },
+              velocity: { value: simProps.src?.texture },
               px: { value: simProps.cellScale },
               dt: { value: simProps.dt }
             }
@@ -744,25 +839,25 @@ export default function LiquidEther({
         });
         this.init();
       }
-      update(...args: any[]) {
-        const { vel } = (args[0] || {}) as { vel?: any };
+      update(params?: { vel?: THREE.WebGLRenderTarget | null }) {
+        const { vel } = params || {};
         if (this.uniforms && vel) {
           this.uniforms.velocity.value = vel.texture;
         }
-        super.update();
+        super.renderPass();
       }
     }
 
     class Poisson extends ShaderPass {
-      constructor(simProps: any) {
+      constructor(simProps: PoissonSimProps) {
         super({
           material: {
             vertexShader: face_vert,
             fragmentShader: poisson_frag,
             uniforms: {
               boundarySpace: { value: simProps.boundarySpace },
-              pressure: { value: simProps.dst_.texture },
-              divergence: { value: simProps.src.texture },
+              pressure: { value: simProps.dst_?.texture },
+              divergence: { value: simProps.src?.texture },
               px: { value: simProps.cellScale }
             }
           },
@@ -772,9 +867,10 @@ export default function LiquidEther({
         });
         this.init();
       }
-      update(...args: any[]) {
-        const { iterations } = (args[0] || {}) as { iterations?: number };
-        let p_in: any, p_out: any;
+      update(params?: { iterations?: number }): THREE.WebGLRenderTarget | null | undefined {
+        const { iterations } = params || {};
+        let p_in: THREE.WebGLRenderTarget | null | undefined;
+        let p_out: THREE.WebGLRenderTarget | null | undefined;
         const iter = iterations ?? 0;
         for (let i = 0; i < iter; i++) {
           if (i % 2 === 0) {
@@ -784,24 +880,24 @@ export default function LiquidEther({
             p_in = this.props.output1;
             p_out = this.props.output0;
           }
-          if (this.uniforms) this.uniforms.pressure.value = p_in.texture;
+          if (this.uniforms) this.uniforms.pressure.value = p_in?.texture;
           this.props.output = p_out;
-          super.update();
+          super.renderPass();
         }
         return p_out;
       }
     }
 
     class Pressure extends ShaderPass {
-      constructor(simProps: any) {
+      constructor(simProps: PressureSimProps) {
         super({
           material: {
             vertexShader: face_vert,
             fragmentShader: pressure_frag,
             uniforms: {
               boundarySpace: { value: simProps.boundarySpace },
-              pressure: { value: simProps.src_p.texture },
-              velocity: { value: simProps.src_v.texture },
+              pressure: { value: simProps.src_p?.texture },
+              velocity: { value: simProps.src_v?.texture },
               px: { value: simProps.cellScale },
               dt: { value: simProps.dt }
             }
@@ -810,13 +906,13 @@ export default function LiquidEther({
         });
         this.init();
       }
-      update(...args: any[]) {
-        const { vel, pressure } = (args[0] || {}) as { vel?: any; pressure?: any };
+      update(params?: { vel?: THREE.WebGLRenderTarget | null; pressure?: THREE.WebGLRenderTarget | null }) {
+        const { vel, pressure } = params || {};
         if (this.uniforms && vel && pressure) {
           this.uniforms.velocity.value = vel.texture;
           this.uniforms.pressure.value = pressure.texture;
         }
-        super.update();
+        super.renderPass();
       }
     }
 
@@ -946,7 +1042,7 @@ export default function LiquidEther({
           mouse_force: this.options.mouse_force,
           cellScale: this.cellScale
         });
-        let vel: any = this.fbos.vel_1;
+        let vel: THREE.WebGLRenderTarget | null | undefined = this.fbos.vel_1;
         if (this.options.isViscous) {
           vel = this.viscous.update({
             viscous: this.options.viscous,
@@ -957,6 +1053,18 @@ export default function LiquidEther({
         this.divergence.update({ vel });
         const pressure = this.poisson.update({ iterations: this.options.iterations_poisson });
         this.pressure.update({ vel, pressure });
+      }
+      dispose() {
+        this.advection?.dispose();
+        this.externalForce?.dispose();
+        this.viscous?.dispose();
+        this.divergence?.dispose();
+        this.poisson?.dispose();
+        this.pressure?.dispose();
+        for (const key in this.fbos) {
+          this.fbos[key]?.dispose();
+          this.fbos[key] = null;
+        }
       }
     }
 
@@ -998,10 +1106,19 @@ export default function LiquidEther({
         this.simulation.update();
         this.render();
       }
+      dispose() {
+        this.simulation?.dispose();
+        if (this.output) {
+          this.output.geometry.dispose();
+          const mat = this.output.material;
+          if (Array.isArray(mat)) mat.forEach(m => m.dispose());
+          else mat.dispose();
+        }
+      }
     }
 
     class WebGLManager implements LiquidEtherWebGL {
-      props: any;
+      props: WebGLManagerProps;
       output!: Output;
       autoDriver?: AutoDriver;
       lastUserInteraction = performance.now();
@@ -1009,7 +1126,7 @@ export default function LiquidEther({
       private _loop = this.loop.bind(this);
       private _resize = this.resize.bind(this);
       private _onVisibility?: () => void;
-      constructor(props: any) {
+      constructor(props: WebGLManagerProps) {
         this.props = props;
         Common.init(props.$wrapper);
         Mouse.init(props.$wrapper);
@@ -1019,7 +1136,7 @@ export default function LiquidEther({
           this.lastUserInteraction = performance.now();
           if (this.autoDriver) this.autoDriver.forceStop();
         };
-        this.autoDriver = new AutoDriver(Mouse, this as any, {
+        this.autoDriver = new AutoDriver(Mouse, this, {
           enabled: props.autoDemo,
           speed: props.autoSpeed,
           resumeDelay: props.autoResumeDelay,
@@ -1071,9 +1188,11 @@ export default function LiquidEther({
       }
       dispose() {
         try {
+          this.pause();
           window.removeEventListener('resize', this._resize);
           if (this._onVisibility) document.removeEventListener('visibilitychange', this._onVisibility);
           Mouse.dispose();
+          this.output?.dispose();
           if (Common.renderer) {
             const canvas = Common.renderer.domElement;
             if (canvas && canvas.parentNode) canvas.parentNode.removeChild(canvas);
@@ -1151,7 +1270,14 @@ export default function LiquidEther({
     resizeObserverRef.current = ro;
 
     return () => {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      if (resizeRafRef.current) {
+        cancelAnimationFrame(resizeRafRef.current);
+        resizeRafRef.current = null;
+      }
       if (resizeObserverRef.current) {
         try {
           resizeObserverRef.current.disconnect();
@@ -1169,6 +1295,7 @@ export default function LiquidEther({
       if (webglRef.current) {
         webglRef.current.dispose();
       }
+      paletteTex.dispose();
       webglRef.current = null;
     };
   }, [
@@ -1182,7 +1309,7 @@ export default function LiquidEther({
     mouseForce,
     resolution,
     viscous,
-    colors,
+    stableColors,
     autoDemo,
     autoSpeed,
     autoIntensity,

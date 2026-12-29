@@ -19,8 +19,8 @@ export const BoxesCore = ({ className, ...rest }: { className?: string }) => {
     "rgb(196 181 253)", // violet-300
   ];
 
-  const getRandomColor = () => {
-    return colors[Math.floor(Math.random() * colors.length)];
+  const getCellColor = (row: number, col: number) => {
+    return colors[(row * 31 + col * 17) % colors.length];
   };
 
   return (
@@ -42,7 +42,7 @@ export const BoxesCore = ({ className, ...rest }: { className?: string }) => {
           {cols.map((_, j) => (
             <motion.div
               whileHover={{
-                backgroundColor: getRandomColor(),
+                backgroundColor: getCellColor(i, j),
                 transition: { duration: 0 },
               }}
               animate={{

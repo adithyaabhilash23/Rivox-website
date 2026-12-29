@@ -78,6 +78,91 @@ function isSourceObject(m?: VideoLike): m is Source {
   return !!m && typeof m !== "string";
 }
 
+type LenisInstance = {
+  raf: (time: number) => void;
+  on?: (event: string, cb: () => void) => void;
+  off?: (event: string, cb: () => void) => void;
+  destroy?: () => void;
+};
+
+type GsapTickerLike = {
+  ticker: {
+    add: (cb: (t: number) => void) => void;
+    remove: (cb: (t: number) => void) => void;
+    lagSmoothing: (a: number, b?: number) => void;
+  };
+};
+
+let sharedLenis: LenisInstance | null = null;
+let sharedLenisRefCount = 0;
+let sharedLenisGeneration = 0;
+let sharedLenisRafCb: ((t: number) => void) | null = null;
+let sharedLenisGsap: GsapTickerLike | null = null;
+let sharedLenisScrollUpdate: (() => void) | null = null;
+let sharedLenisInitPromise: Promise<LenisInstance | null> | null = null;
+
+function acquireSharedLenis(
+  gsapInstance: GsapTickerLike,
+  onScrollUpdate: () => void,
+  options: Record<string, unknown>
+): Promise<LenisInstance | null> {
+  sharedLenisRefCount += 1;
+  if (sharedLenis) return Promise.resolve(sharedLenis);
+  if (sharedLenisInitPromise) return sharedLenisInitPromise;
+
+  const gen = sharedLenisGeneration;
+  sharedLenisInitPromise = import("lenis")
+    .then((mod) => {
+      const LenisCtor = (mod as unknown as { default?: new (opts: Record<string, unknown>) => LenisInstance; Lenis?: new (opts: Record<string, unknown>) => LenisInstance })?.default
+        || (mod as unknown as { Lenis?: new (opts: Record<string, unknown>) => LenisInstance })?.Lenis;
+      if (!LenisCtor) return null;
+
+      const instance = new LenisCtor({
+        duration: 0.8,
+        smoothWheel: true,
+        gestureOrientation: "vertical",
+        ...options,
+      });
+
+      if (gen !== sharedLenisGeneration || sharedLenisRefCount === 0) {
+        instance.destroy?.();
+        return null;
+      }
+
+      sharedLenis = instance;
+      sharedLenisGsap = gsapInstance;
+      sharedLenisScrollUpdate = onScrollUpdate;
+      sharedLenisRafCb = (time: number) => sharedLenis?.raf(time * 1000);
+      gsapInstance.ticker.add(sharedLenisRafCb);
+      gsapInstance.ticker.lagSmoothing(0);
+      instance.on?.("scroll", onScrollUpdate);
+      return instance;
+    })
+    .catch(() => null);
+
+  return sharedLenisInitPromise;
+}
+
+function releaseSharedLenis() {
+  sharedLenisRefCount = Math.max(0, sharedLenisRefCount - 1);
+  if (sharedLenisRefCount > 0) return;
+
+  sharedLenisGeneration += 1;
+  sharedLenisInitPromise = null;
+  if (sharedLenisRafCb && sharedLenisGsap?.ticker) {
+    sharedLenisGsap.ticker.remove(sharedLenisRafCb);
+    sharedLenisGsap.ticker.lagSmoothing(1000, 16);
+  }
+  if (sharedLenis && sharedLenisScrollUpdate) {
+    sharedLenis.off?.("scroll", sharedLenisScrollUpdate);
+  }
+  sharedLenis?.destroy?.();
+  sharedLenis = null;
+  sharedLenisRafCb = null;
+  sharedLenisGsap = null;
+  sharedLenisScrollUpdate = null;
+}
+
 /* =========================
    Component
 ========================= */
@@ -143,65 +228,51 @@ export const HeroScrollVideo: React.FC<HeroScrollVideoProps> = ({
     [initialBoxSize, overlayBlur]
   );
 
+  const lenisOptionsKey = useMemo(
+    () => JSON.stringify(lenisOptions ?? {}),
+    [lenisOptions]
+  );
+
   useEffect(() => {
     if (!isClient) return;
 
-    let gsap: any;
-    let ScrollTrigger: any;
-    let CustomEase: any;
-    let LenisCtor: any;
-    let lenis: any;
+    const rootEl = rootRef.current;
+    type GsapModule = typeof import("gsap")["gsap"];
+    type ScrollTriggerPlugin = typeof import("gsap/ScrollTrigger")["ScrollTrigger"];
+    type ScrollTriggerInstance = { trigger?: Element | null; kill: (revert?: boolean) => void };
+    type TimelineLike = {
+      to: (target: gsap.TweenTarget, vars: gsap.TweenVars, position?: gsap.Position) => TimelineLike;
+      kill: () => void;
+    };
 
-    let heroTl: any;
-    let mainTl: any;
+    let gsap: GsapModule | undefined;
+    let ScrollTrigger: ScrollTriggerPlugin | undefined;
+    let acquiredLenis = false;
+    let heroTl: TimelineLike | undefined;
+    let mainTl: TimelineLike | undefined;
     let overlayDarkenEl: HTMLDivElement | null = null;
-
-    let rafCb: ((t: number) => void) | null = null;
 
     let cancelled = false;
 
     (async () => {
       const gsapPkg = await import("gsap");
-      gsap = gsapPkg.gsap || gsapPkg.default || gsapPkg;
+      gsap = gsapPkg.gsap || gsapPkg.default;
 
-      const ScrollTriggerPkg =
-        (await import("gsap/ScrollTrigger").catch(() =>
-          import("gsap/dist/ScrollTrigger")
-        )) || {};
-      ScrollTrigger =
-        ScrollTriggerPkg.default ||
-        (ScrollTriggerPkg as any).ScrollTrigger ||
-        ScrollTriggerPkg;
+      const ScrollTriggerPkg = await import("gsap/ScrollTrigger");
+      ScrollTrigger = ScrollTriggerPkg.default || ScrollTriggerPkg.ScrollTrigger;
 
-      const CustomEasePkg =
-        (await import("gsap/CustomEase").catch(() =>
-          import("gsap/dist/CustomEase")
-        )) || {};
-      CustomEase =
-        CustomEasePkg.default ||
-        (CustomEasePkg as any).CustomEase ||
-        CustomEasePkg;
+      const CustomEasePkg = await import("gsap/CustomEase");
+      const CustomEase = CustomEasePkg.default || CustomEasePkg.CustomEase;
 
       gsap.registerPlugin(ScrollTrigger, CustomEase);
 
       if (cancelled) return;
 
       if (smoothScroll) {
-        const mod = await import("lenis").catch(() => null);
-        LenisCtor = (mod as any)?.default || (mod as any)?.Lenis;
-
-        if (LenisCtor) {
-          lenis = new LenisCtor({
-            duration: 0.8,
-            smoothWheel: true,
-            gestureOrientation: "vertical",
-            ...lenisOptions,
-          });
-          rafCb = (time: number) => lenis?.raf(time * 1000);
-          gsap.ticker.add(rafCb);
-          gsap.ticker.lagSmoothing(0);
-          lenis?.on?.("scroll", ScrollTrigger.update);
-        }
+        acquiredLenis = true;
+        const parsedLenisOptions = JSON.parse(lenisOptionsKey) as Record<string, unknown>;
+        await acquireSharedLenis(gsap, ScrollTrigger.update, parsedLenisOptions);
+        if (cancelled) return;
       }
 
       const containerEase = eases.container ?? "expo.out";
@@ -238,7 +309,7 @@ export const HeroScrollVideo: React.FC<HeroScrollVideoProps> = ({
         headline
           .querySelectorAll<HTMLElement>(".hsv-headline > *")
           .forEach((el, i) => {
-            heroTl.to(
+            heroTl?.to(
               el,
               {
                 rotationX: 80,
@@ -254,7 +325,7 @@ export const HeroScrollVideo: React.FC<HeroScrollVideoProps> = ({
           });
       }
 
-      const triggerEl = rootRef.current?.querySelector(
+      const triggerEl = rootEl?.querySelector(
         "[data-sticky-scroll]"
       ) as HTMLElement;
 
@@ -349,14 +420,14 @@ export const HeroScrollVideo: React.FC<HeroScrollVideoProps> = ({
     return () => {
       cancelled = true;
       try {
-        (heroTl as any)?.kill?.();
-        (mainTl as any)?.kill?.();
+        heroTl?.kill();
+        mainTl?.kill();
       } catch {}
       try {
-        if ((ScrollTrigger as any)?.getAll && rootRef.current) {
-          (ScrollTrigger as any)
-            .getAll()
-            .forEach((t: any) => rootRef.current!.contains(t.trigger) && t.kill(true));
+        if (ScrollTrigger?.getAll && rootEl) {
+          (ScrollTrigger.getAll() as ScrollTriggerInstance[]).forEach(
+            (t) => t.trigger && rootEl.contains(t.trigger) && t.kill(true)
+          );
         }
       } catch {}
       try {
@@ -365,14 +436,9 @@ export const HeroScrollVideo: React.FC<HeroScrollVideoProps> = ({
         }
       } catch {}
       try {
-        if (rafCb && (gsap as any)?.ticker) {
-          (gsap as any).ticker.remove(rafCb);
-          (gsap as any).ticker.lagSmoothing(1000, 16);
+        if (acquiredLenis) {
+          releaseSharedLenis();
         }
-      } catch {}
-      try {
-        (lenis as any)?.off?.("scroll", (ScrollTrigger as any)?.update);
-        (lenis as any)?.destroy?.();
       } catch {}
     };
   }, [
@@ -388,13 +454,14 @@ export const HeroScrollVideo: React.FC<HeroScrollVideoProps> = ({
     showHeroExitAnimation,
     sticky,
     smoothScroll,
-    JSON.stringify(lenisOptions),
+    lenisOptionsKey,
   ]);
 
   const renderMedia = () => {
     if (mediaType === "image") {
       const src = typeof media === "string" ? media : media?.mp4 || "";
       return (
+        // eslint-disable-next-line @next/next/no-img-element
         <img
           src={src || "/placeholder.svg"}
           alt=""
@@ -418,6 +485,7 @@ export const HeroScrollVideo: React.FC<HeroScrollVideoProps> = ({
         loop={loop}
         playsInline={playsInline}
         autoPlay={autoPlay || muted}
+        preload="metadata"
         style={{ width: "100%", height: "100%", objectFit: "cover" }}
       >
         {sources}
@@ -433,8 +501,8 @@ export const HeroScrollVideo: React.FC<HeroScrollVideoProps> = ({
     >
       <div className="hsv-container" ref={headlineRef}>
         <div className="hsv-headline">
-          <h1 className="hsv-title">{title}</h1>
-          {subtitle ? <h2 className="hsv-subtitle">{subtitle}</h2> : null}
+          <h2 className="hsv-title">{title}</h2>
+          {subtitle ? <h3 className="hsv-subtitle">{subtitle}</h3> : null}
           {meta ? <div className="hsv-meta">{meta}</div> : null}
           {credits ? <div className="hsv-credits">{credits}</div> : null}
         </div>

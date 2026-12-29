@@ -1,6 +1,4 @@
 "use client";
-import { useMobile } from "@/hooks/use-mobile"
-
 
 import React, {
   CSSProperties,
@@ -91,7 +89,6 @@ export const FullScreenScrollFX = forwardRef<HTMLDivElement, FullScreenFXProps>(
       debug = false,
       durations = { change: 0.7, snap: 800 },
       reduceMotion,
-      smoothScroll = false,
       bgTransition = "fade",
       parallaxAmount = 4,
       currentIndex,
@@ -117,13 +114,13 @@ export const FullScreenScrollFX = forwardRef<HTMLDivElement, FullScreenFXProps>(
     const fixedRef = useRef<HTMLDivElement | null>(null);
     const fixedSectionRef = useRef<HTMLDivElement | null>(null);
 
-    const bgRefs = useRef<HTMLImageElement[]>([]);
-    const wordRefs = useRef<HTMLSpanElement[][]>([]);
+    const bgRefs = useRef<(HTMLImageElement | null)[]>([]);
+    const wordRefs = useRef<(HTMLSpanElement | null)[][]>([]);
 
     const leftTrackRef = useRef<HTMLDivElement | null>(null);
     const rightTrackRef = useRef<HTMLDivElement | null>(null);
-    const leftItemRefs = useRef<HTMLDivElement[]>([]);
-    const rightItemRefs = useRef<HTMLDivElement[]>([]);
+    const leftItemRefs = useRef<(HTMLDivElement | null)[]>([]);
+    const rightItemRefs = useRef<(HTMLDivElement | null)[]>([]);
 
     const progressFillRef = useRef<HTMLDivElement | null>(null);
     const currentNumberRef = useRef<HTMLSpanElement | null>(null);
@@ -133,6 +130,8 @@ export const FullScreenScrollFX = forwardRef<HTMLDivElement, FullScreenFXProps>(
     const isAnimatingRef = useRef(false);
     const isSnappingRef = useRef(false);
     const sectionTopRef = useRef<number[]>([]);
+    const delayedCallsRef = useRef<gsap.core.Tween[]>([]);
+    const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 
     const prefersReduced = useMemo(() => {
       if (typeof window === "undefined") return false;
@@ -140,20 +139,41 @@ export const FullScreenScrollFX = forwardRef<HTMLDivElement, FullScreenFXProps>(
     }, []);
     const motionOff = reduceMotion ?? prefersReduced;
 
-    const tempWordBucket = useRef<HTMLSpanElement[]>([]);
-    const splitWords = (text: string) => {
+    const setWordRef = (sIdx: number, wIdx: number, el: HTMLSpanElement | null) => {
+      if (!wordRefs.current[sIdx]) {
+        wordRefs.current[sIdx] = [];
+      }
+      wordRefs.current[sIdx][wIdx] = el;
+    };
+
+    const splitWords = (text: string, sIdx: number) => {
       const words = text.split(/\s+/).filter(Boolean);
-      return words.map((w, i) => (
-        <span className="fx-word-mask" key={i}>
-          <span className="fx-word" ref={(el) => { if (el) tempWordBucket.current.push(el); }}>{w}</span>
-          {i < words.length - 1 ? " " : null}
+      if (wordRefs.current[sIdx]) {
+        wordRefs.current[sIdx].length = words.length;
+      }
+      return words.map((w, wIdx) => (
+        <span className="fx-word-mask" key={wIdx}>
+          <span
+            className="fx-word"
+            ref={(el) => {
+              setWordRef(sIdx, wIdx, el);
+            }}
+          >
+            {w}
+          </span>
+          {wIdx < words.length - 1 ? " " : null}
         </span>
       ));
     };
-    const WordsCollector = ({ onReady }: { onReady: () => void }) => {
-      useEffect(() => onReady(), []);
-      return null;
-    };
+
+    useEffect(() => {
+      return () => {
+        delayedCallsRef.current.forEach((tween) => tween.kill());
+        delayedCallsRef.current = [];
+        timeoutsRef.current.forEach((id) => clearTimeout(id));
+        timeoutsRef.current = [];
+      };
+    }, []);
 
     const computePositions = () => {
       const el = fixedSectionRef.current;
@@ -168,12 +188,13 @@ export const FullScreenScrollFX = forwardRef<HTMLDivElement, FullScreenFXProps>(
     const measureAndCenterLists = (toIndex = index, animate = true) => {
       const centerTrack = (
         container: HTMLDivElement | null,
-        items: HTMLDivElement[],
+        items: (HTMLDivElement | null)[],
         isRight: boolean
       ) => {
-        if (!container || items.length === 0) return;
-        const first = items[0];
-        const second = items[1];
+        const validItems = items.filter((el): el is HTMLDivElement => Boolean(el));
+        if (!container || validItems.length === 0) return;
+        const first = validItems[0];
+        const second = validItems[1];
         const contRect = container.getBoundingClientRect();
         let rowH = first.getBoundingClientRect().height;
         if (second) {
@@ -212,11 +233,18 @@ export const FullScreenScrollFX = forwardRef<HTMLDivElement, FullScreenFXProps>(
       const fs = fixedSectionRef.current;
       if (!fixed || !fs || total === 0) return;
 
-      gsap.set(bgRefs.current, { opacity: 0, scale: 1.04, yPercent: 0 });
+      bgRefs.current.length = total;
+      leftItemRefs.current.length = total;
+      rightItemRefs.current.length = total;
+      wordRefs.current.length = total;
+
+      const validBgs = bgRefs.current.filter((el): el is HTMLImageElement => Boolean(el));
+      gsap.set(validBgs, { opacity: 0, scale: 1.04, yPercent: 0 });
       if (bgRefs.current[0]) gsap.set(bgRefs.current[0], { opacity: 1, scale: 1 });
 
       wordRefs.current.forEach((words, sIdx) => {
-        words.forEach((w) => {
+        (words || []).forEach((w) => {
+          if (!w) return;
           gsap.set(w, {
             yPercent: sIdx === index ? 0 : 100,
             opacity: sIdx === index ? 1 : 0,
@@ -287,8 +315,8 @@ export const FullScreenScrollFX = forwardRef<HTMLDivElement, FullScreenFXProps>(
 
       const D = durations.change ?? 0.7;
 
-      const outWords = wordRefs.current[from] || [];
-      const inWords = wordRefs.current[to] || [];
+      const outWords = (wordRefs.current[from] || []).filter((w): w is HTMLSpanElement => Boolean(w));
+      const inWords = (wordRefs.current[to] || []).filter((w): w is HTMLSpanElement => Boolean(w));
       if (outWords.length) {
         gsap.to(outWords, {
           yPercent: down ? -100 : 100,
@@ -342,6 +370,7 @@ export const FullScreenScrollFX = forwardRef<HTMLDivElement, FullScreenFXProps>(
       measureAndCenterLists(to, true);
 
       leftItemRefs.current.forEach((el, i) => {
+        if (!el) return;
         el.classList.toggle("active", i === to);
         gsap.to(el, {
           opacity: i === to ? 1 : 0.35,
@@ -351,6 +380,7 @@ export const FullScreenScrollFX = forwardRef<HTMLDivElement, FullScreenFXProps>(
         });
       });
       rightItemRefs.current.forEach((el, i) => {
+        if (!el) return;
         el.classList.toggle("active", i === to);
         gsap.to(el, {
           opacity: i === to ? 1 : 0.35,
@@ -360,10 +390,20 @@ export const FullScreenScrollFX = forwardRef<HTMLDivElement, FullScreenFXProps>(
         });
       });
 
-      gsap.delayedCall(D, () => {
+      const dc = gsap.delayedCall(D, () => {
         lastIndexRef.current = to;
         isAnimatingRef.current = false;
+        delayedCallsRef.current = delayedCallsRef.current.filter((t) => t !== dc);
       });
+      delayedCallsRef.current.push(dc);
+    };
+
+    const scheduleSnapReset = (ms: number) => {
+      const id = setTimeout(() => {
+        isSnappingRef.current = false;
+        timeoutsRef.current = timeoutsRef.current.filter((t) => t !== id);
+      }, ms);
+      timeoutsRef.current.push(id);
     };
 
     const goTo = (to: number, withScroll = true) => {
@@ -376,9 +416,9 @@ export const FullScreenScrollFX = forwardRef<HTMLDivElement, FullScreenFXProps>(
 
       if (withScroll && typeof window !== "undefined") {
         window.scrollTo({ top: pos, behavior: "smooth" });
-        setTimeout(() => (isSnappingRef.current = false), snapMs);
+        scheduleSnapReset(snapMs);
       } else {
-        setTimeout(() => (isSnappingRef.current = false), 10);
+        scheduleSnapReset(10);
       }
     };
 
@@ -394,8 +434,15 @@ export const FullScreenScrollFX = forwardRef<HTMLDivElement, FullScreenFXProps>(
     }));
 
     const handleJump = (i: number) => goTo(i);
+    const handleJumpKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, i: number) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        handleJump(i);
+      }
+    };
     const handleLoadedStagger = () => {
       leftItemRefs.current.forEach((el, i) => {
+        if (!el) return;
         gsap.fromTo(
           el,
           { opacity: 0, y: 20 },
@@ -403,6 +450,7 @@ export const FullScreenScrollFX = forwardRef<HTMLDivElement, FullScreenFXProps>(
         );
       });
       rightItemRefs.current.forEach((el, i) => {
+        if (!el) return;
         gsap.fromTo(
           el,
           { opacity: 0, y: 20 },
@@ -452,7 +500,7 @@ export const FullScreenScrollFX = forwardRef<HTMLDivElement, FullScreenFXProps>(
                     ) : (
                       <>
                         <img
-                          ref={(el) => { if (el) bgRefs.current[i] = el; }}
+                          ref={(el) => { bgRefs.current[i] = el; }}
                           src={s.background || "/placeholder.svg"}
                           alt=""
                           className="fx-bg-img"
@@ -475,8 +523,9 @@ export const FullScreenScrollFX = forwardRef<HTMLDivElement, FullScreenFXProps>(
                         <div
                           key={`L-${s.id ?? i}`}
                           className={`fx-item fx-left-item ${i === index ? "active" : ""}`}
-                          ref={(el) => { if (el) leftItemRefs.current[i] = el; }}
+                          ref={(el) => { leftItemRefs.current[i] = el; }}
                           onClick={() => handleJump(i)}
+                          onKeyDown={(e) => handleJumpKeyDown(e, i)}
                           role="button"
                           tabIndex={0}
                           aria-pressed={i === index}
@@ -489,24 +538,15 @@ export const FullScreenScrollFX = forwardRef<HTMLDivElement, FullScreenFXProps>(
 
                   <div className="fx-center">
                     {sections.map((s, sIdx) => {
-                      tempWordBucket.current = [];
                       const isString = typeof s.title === "string";
                       return (
                         <div key={`C-${s.id ?? sIdx}`} className={`fx-featured ${sIdx === index ? "active" : ""}`}>
                           <h3 className="fx-featured-title">
-                            {isString ? splitWords(s.title as string) : s.title}
+                            {isString ? splitWords(s.title as string, sIdx) : s.title}
                           </h3>
                           {s.description && (
                             <p className="fx-description">{s.description}</p>
                           )}
-                          <WordsCollector
-                            onReady={() => {
-                              if (tempWordBucket.current.length) {
-                                wordRefs.current[sIdx] = [...tempWordBucket.current];
-                              }
-                              tempWordBucket.current = [];
-                            }}
-                          />
                         </div>
                       );
                     })}
@@ -518,8 +558,9 @@ export const FullScreenScrollFX = forwardRef<HTMLDivElement, FullScreenFXProps>(
                         <div
                           key={`R-${s.id ?? i}`}
                           className={`fx-item fx-right-item ${i === index ? "active" : ""}`}
-                          ref={(el) => { if (el) rightItemRefs.current[i] = el; }}
+                          ref={(el) => { rightItemRefs.current[i] = el; }}
                           onClick={() => handleJump(i)}
+                          onKeyDown={(e) => handleJumpKeyDown(e, i)}
                           role="button"
                           tabIndex={0}
                           aria-pressed={i === index}
