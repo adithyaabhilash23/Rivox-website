@@ -23,3 +23,5 @@ export function useMobile(breakpoint = 768) {
 
   return isMobile
 }
+
+export const useIsMobile = useMobile
